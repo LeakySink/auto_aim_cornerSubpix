@@ -46,21 +46,8 @@ struct ArmorGeometry
     return ((name == ArmorName::outpost) ? outpost_tilt_deg : tilt_deg) * CV_PI / 180.0;
   }
 
-  /// PnP 物体点（m），顺序必须与检测器给出的 4 个关键点一一对应：
-  /// **[左上, 右上, 右下, 左下]**（图像系顺时针），改动会让 PnP 解出镜像姿态。
-  ///
-  /// 为什么是 [左上, 右上, 右下, 左下]：局部系里 **+y 对应图像左、+z 对应图像上**
-  /// （R = Rz(yaw)·Ry(pitch) 且 yaw 取「板 → 旋转中心」的方位角，此时局部 +y 落在
-  /// 云台 +y，而 R_camera2gimbal 把云台 +y 映到相机 -x = 图像左）。
-  /// 所以 (0,+hw,+hl) 是左上、(0,-hw,+hl) 是右上、(0,-hw,-hl) 是右下、(0,+hw,-hl) 是左下。
-  ///
-  /// 检测器侧的同一约定：传统 `Detector` 写 `left.top, right.top, right.bottom,
-  /// left.bottom`（detector.cpp），YOLO 走 `sort_keypoints()` 输出
-  /// `top-left, top-right, bottom-right, bottom-left`（yolo11/yolov8.cpp），两者一致。
-  ///
-  /// ⚠️ 本注释此前误写成「右上, 左上, 左下, 右下」（= 反向绕序）。按它去改代码会让
-  /// PnP 解出镜像位姿：实测（sentry.yaml 内参、4.4 m）位置误差 **2477 mm**、
-  /// 朝向偏 **179.94°**。`keypoint_check` 的绕序判据就是为这个坑加的。
+  /// PnP 物体点（m），顺序 = 检测器关键点顺序：[左上, 右上, 右下, 左下]。
+  /// 局部 +y→图像左、+z→图像上。绕序反了 PnP 会解出镜像位姿（4.4 m 实测错 2477 mm）。
   std::vector<cv::Point3f> points(ArmorType type) const
   {
     const float hw = static_cast<float>(width(type) / 2.0);
