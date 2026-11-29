@@ -189,7 +189,7 @@ bool Solver::solve(Armor & armor) const
                      armor.name == ArmorName::five);
   if (is_balance) return true;
 
-  // optimize_yaw(armor);
+  optimize_yaw(armor);
   return true;
 }
 
@@ -298,28 +298,51 @@ double Solver::oupost_reprojection_error(Armor armor, const double & pitch)
   return error;
 }
 
+// 固定 pitch、只搜 yaw 的最小重投影误差（1 自由度 BA）。
+// 中心取**视线方位角**而不是云台 yaw：镜像解各在视线两侧 ±Δ 处，板可见要求
+// |yaw−los|<90°，故 ±90° 窗口必覆盖两支；绕 PnP yaw 则可能漏掉（真值离镜像主解 2Δ）。
 void Solver::optimize_yaw(Armor & armor) const
 {
-  Eigen::Vector3d gimbal_ypr = tools::eulers(R_gimbal2world_, 2, 1, 0);
+  constexpr double HALF_RANGE_DEG = 90.0;
+  constexpr double STEP_DEG = 1.0;
 
-  constexpr double SEARCH_RANGE = 140;  // degree
-  auto yaw0 = tools::limit_rad(gimbal_ypr[0] - SEARCH_RANGE / 2 * CV_PI / 180.0);
+  const double los = armor.ypd_in_world[0];
+  const double pitch = armor_geometry().tilt_rad(armor.name);
 
-  auto min_error = 1e10;
-  auto best_yaw = armor.ypr_in_world[0];
-
-  for (int i = 0; i < SEARCH_RANGE; i++) {
-    double yaw = tools::limit_rad(yaw0 + i * CV_PI / 180.0);
-    auto error = armor_reprojection_error(armor, yaw, (i - SEARCH_RANGE / 2) * CV_PI / 180.0);
-
-    if (error < min_error) {
-      min_error = error;
-      best_yaw = yaw;
+  // 主解、镜像解各搜一遍：主解若本身是镜像，其最优 yaw 的重投影误差会明显更大。
+  auto search = [&](double hint, double & best_yaw, double & best_err) {
+    best_err = 1e18;
+    best_yaw = hint;
+    for (double d = -HALF_RANGE_DEG; d <= HALF_RANGE_DEG; d += STEP_DEG) {
+      const double yaw = tools::limit_rad(los + d * CV_PI / 180.0);
+      const double err = armor_reprojection_error(armor, yaw, pitch);
+      if (err < best_err) {
+        best_err = err;
+        best_yaw = yaw;
+      }
     }
-  }
+  };
 
+  double yaw_p = 0, err_p = 0, yaw_a = 0, err_a = 0;
+  search(armor.ypr_in_world[0], yaw_p, err_p);
   armor.yaw_raw = armor.ypr_in_world[0];
-  armor.ypr_in_world[0] = best_yaw;
+  armor.ypr_in_world[0] = yaw_p;
+
+  if (!armor.has_alt) return;
+
+  Armor probe = armor;
+  probe.xyz_in_world = armor.xyz_in_world_alt;
+  search(armor.ypr_in_world_alt[0], yaw_a, err_a);
+
+  // 镜像支必须**明显**更贴合才翻盘（0.5 px），避免两解自然收敛时来回横跳
+  constexpr double kAltMarginPx = 0.5;
+  if (err_a + kAltMarginPx < err_p) {
+    armor.xyz_in_world = armor.xyz_in_world_alt;
+    armor.ypr_in_world = armor.ypr_in_world_alt;
+    armor.ypd_in_world = armor.ypd_in_world_alt;
+    armor.ypr_in_world[0] = yaw_a;
+    armor.has_alt = false;  // 已择优，不再留备用解
+  }
 }
 
 double Solver::SJTU_cost(
