@@ -57,6 +57,8 @@ void Solver::set_R_gimbal2world(const Eigen::Quaterniond & q)
   R_gimbal2world_ = R_gimbal2imubody_.transpose() * R_imubody2imuabs * R_gimbal2imubody_;
 }
 
+void Solver::set_camera_frame(bool on) { camera_frame_ = on; }
+
 //solvePnP（获得姿态）
 bool Solver::solve(Armor & armor) const
 {
@@ -125,15 +127,29 @@ bool Solver::solve(Armor & armor) const
     return reject("相机系深度非法/非有限");
   }
 
+  // ---- 相机系 / 世界系两条路 ----
+  // camera_frame_ 时把"世界系"直接取成相机系：省掉 R_camera2gimbal_ 与
+  // R_gimbal2world_ 两级变换，因此**不需要云台姿态**。
+  // 注意不能靠 set_R_gimbal2world(Identity) 达到同样效果 —— 那得到的是云台系。
+  // （Eigen 惰性表达式不能塞进三元运算符，这里用 if 显式求值）
+  auto cam_to_out = [&](const Eigen::Vector3d & p_cam) -> Eigen::Vector3d {
+    if (camera_frame_) return p_cam;
+    return R_gimbal2world_ * (R_camera2gimbal_ * p_cam + t_camera2gimbal_);
+  };
+  auto rot_cam_to_out = [&](const Eigen::Matrix3d & R) -> Eigen::Matrix3d {
+    if (camera_frame_) return R;
+    return R_gimbal2world_ * R_camera2gimbal_ * R;
+  };
+
   armor.xyz_in_gimbal = R_camera2gimbal_ * xyz_in_camera + t_camera2gimbal_;
-  armor.xyz_in_world = R_gimbal2world_ * armor.xyz_in_gimbal;
+  armor.xyz_in_world = cam_to_out(xyz_in_camera);
 
   cv::Mat rmat;
   cv::Rodrigues(rvec, rmat);
   Eigen::Matrix3d R_armor2camera;
   cv::cv2eigen(rmat, R_armor2camera);
   Eigen::Matrix3d R_armor2gimbal = R_camera2gimbal_ * R_armor2camera;
-  Eigen::Matrix3d R_armor2world = R_gimbal2world_ * R_armor2gimbal;
+  Eigen::Matrix3d R_armor2world = rot_cam_to_out(R_armor2camera);
   armor.ypr_in_gimbal = tools::eulers(R_armor2gimbal, 2, 1, 0);
   armor.ypr_in_world = tools::eulers(R_armor2world, 2, 1, 0);
 
@@ -163,13 +179,12 @@ bool Solver::solve(Armor & armor) const
     Eigen::Vector3d xyz_alt_cam;
     cv::cv2eigen(tvecs[1], xyz_alt_cam);
     if (xyz_alt_cam.allFinite() && xyz_alt_cam[2] > 0.0) {
-      const Eigen::Vector3d xyz_alt =
-        R_gimbal2world_ * (R_camera2gimbal_ * xyz_alt_cam + t_camera2gimbal_);
+      const Eigen::Vector3d xyz_alt = cam_to_out(xyz_alt_cam);
       cv::Mat rmat_alt;
       cv::Rodrigues(rvecs[1], rmat_alt);
       Eigen::Matrix3d R_alt;
       cv::cv2eigen(rmat_alt, R_alt);
-      const Eigen::Vector3d ypr_alt = tools::eulers(R_gimbal2world_ * R_camera2gimbal_ * R_alt, 2, 1, 0);
+      const Eigen::Vector3d ypr_alt = tools::eulers(rot_cam_to_out(R_alt), 2, 1, 0);
       const Eigen::Vector3d ypd_alt = tools::xyz2ypd(xyz_alt);
       const double d_alt = xyz_alt.norm();
       if (
@@ -212,11 +227,18 @@ std::vector<cv::Point2f> Solver::reproject_armor(
   // clang-format on
 
   // get R_armor2camera t_armor2camera
+  // 注意相机系模式下"世界系"就是相机系，逆变换直接是恒等，不能再套两级矩阵
   const Eigen::Vector3d & t_armor2world = xyz_in_world;
-  Eigen::Matrix3d R_armor2camera =
-    R_camera2gimbal_.transpose() * R_gimbal2world_.transpose() * R_armor2world;
-  Eigen::Vector3d t_armor2camera =
-    R_camera2gimbal_.transpose() * (R_gimbal2world_.transpose() * t_armor2world - t_camera2gimbal_);
+  Eigen::Matrix3d R_armor2camera;
+  Eigen::Vector3d t_armor2camera;
+  if (camera_frame_) {
+    R_armor2camera = R_armor2world;
+    t_armor2camera = t_armor2world;
+  } else {
+    R_armor2camera = R_camera2gimbal_.transpose() * R_gimbal2world_.transpose() * R_armor2world;
+    t_armor2camera =
+      R_camera2gimbal_.transpose() * (R_gimbal2world_.transpose() * t_armor2world - t_camera2gimbal_);
+  }
 
   // get rvec tvec
   cv::Vec3d rvec;
@@ -369,8 +391,16 @@ double Solver::armor_reprojection_error(
 // 世界坐标到像素坐标的转换
 std::vector<cv::Point2f> Solver::world2pixel(const std::vector<cv::Point3f> & worldPoints)
 {
-  Eigen::Matrix3d R_world2camera = R_camera2gimbal_.transpose() * R_gimbal2world_.transpose();
-  Eigen::Vector3d t_world2camera = -R_camera2gimbal_.transpose() * t_camera2gimbal_;
+  // 相机系模式下"世界系"即相机系：逆变换为恒等
+  Eigen::Matrix3d R_world2camera;
+  Eigen::Vector3d t_world2camera;
+  if (camera_frame_) {
+    R_world2camera = Eigen::Matrix3d::Identity();
+    t_world2camera = Eigen::Vector3d::Zero();
+  } else {
+    R_world2camera = R_camera2gimbal_.transpose() * R_gimbal2world_.transpose();
+    t_world2camera = -R_camera2gimbal_.transpose() * t_camera2gimbal_;
+  }
 
   cv::Mat rvec;
   cv::Mat tvec;

@@ -18,6 +18,24 @@ public:
 
   void set_R_gimbal2world(const Eigen::Quaterniond & q);
 
+  /// 相机系模式：把输出的 `*_in_world` 直接解算在**相机系**里。
+  ///
+  /// 用途：没有云台姿态（`--no-gimbal`）时，PnP 的原始结果是相机系，
+  /// 而相机系到世界系必须靠 IMU 姿态。关掉后不再需要任何姿态：
+  ///   `xyz_in_world` / `ypr_in_world` / `ypd_in_world` 直接就是相机系结果
+  ///   （省掉 `R_camera2gimbal_` 与 `R_gimbal2world_` 两级变换）。
+  ///
+  /// ⚠️ 注意这与"传 identity 四元数"**不等价**：
+  ///   `set_R_gimbal2world(Identity)` 得到的是**云台系**（仍含 `R_camera2gimbal_`，
+  ///   而它是 [0,0,1;-1,0,0;0,-1,0]，不是单位阵 —— 光轴与云台 x 差 90°）。
+  ///   本开关才真正给出相机系。
+  ///
+  /// ⚠️ 相机系是**非惯性系**（随云台转动），只在"机器人/云台静止"或
+  ///   "只验证检测+解算+PnP 双解"时有意义。EKF 假定世界系静止，
+  ///   云台一动就必须关掉本开关。
+  void set_camera_frame(bool on);
+  bool camera_frame() const { return camera_frame_; }
+
   /// 解算装甲板位姿（PnP + 坐标变换）。
   /// 返回 false 表示本次位姿被判定为不可信（非有限值 / 相机系深度非法 / 距离越界），
   /// 此时 armor 上的 xyz_* / ypr_* / ypd_* 会被清零；调用方应当丢弃这块装甲板
@@ -39,6 +57,7 @@ private:
   Eigen::Matrix3d R_camera2gimbal_;
   Eigen::Vector3d t_camera2gimbal_;
   Eigen::Matrix3d R_gimbal2world_;
+  bool camera_frame_ = false;
 
   // 关键点语义校验开关（yaml 可选键 reject_bad_keypoints，缺省 false）
   bool reject_bad_keypoints_ = false;

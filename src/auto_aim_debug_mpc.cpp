@@ -217,9 +217,11 @@ int main(int argc, char * argv[])
     if (publish_raw_frame) {
       tools::RemoteLogger::instance().plot_image(img, {{"name", "raw"}});
     }
-    // 世界系姿态：PnP 与 EKF 都用它把相机系搬到世界系。
-    // --no-gimbal 下**不调用** gimbal.q()：它内部 queue_.pop() 会阻塞等姿态帧，
-    // 云台没接时会卡死在第一帧。改用单位四元数 = 机器人原地不动、相机系即世界系。
+    // 位姿解算的坐标系：
+    //   正常模式 -> 世界系（需 IMU 姿态，gimbal.q 提供）
+    //   --no-gimbal -> **相机系**（Solver::set_camera_frame，不读任何姿态）
+    // 注意这不是"传 identity 四元数"：那样得到的是云台系（含 R_camera2gimbal_，
+    // 光轴与云台 x 差 90°），不是相机系。
     Eigen::Quaterniond q = Eigen::Quaterniond::Identity();
     if (!no_gimbal) {
       q = gimbal.q(t);
@@ -230,6 +232,7 @@ int main(int argc, char * argv[])
         gimbal_q = q;
       }
     }
+    solver.set_camera_frame(no_gimbal);
     solver.set_R_gimbal2world(q);
     // 先在局部变量里完成检测与跟踪（tracker.track 会就地修改 armors），
     // 再在锁内整体替换共享列表 —— 锁持有时间只是一次 list move，很短，
