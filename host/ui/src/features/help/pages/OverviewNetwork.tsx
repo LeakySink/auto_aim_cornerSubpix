@@ -28,7 +28,7 @@ export function OverviewPage() {
           items={[
             {
               title: "车上开 debug",
-              body: "例如 ./build/sentry_debug，yaml 里 remote_logger.enable_remote: true，并设好 sender_name。",
+              body: "例如 ./build/auto_aim_debug_mpc，yaml 里 remote_logger.enable_remote: true，并设好 sender_name。",
             },
             {
               title: "本机起 Host",
@@ -158,7 +158,7 @@ export function NetworkPage() {
         <MiniTable
           headers={["app / feature", "首页点车打开", "典型二进制"]}
           rows={[
-            ["`normal` / 缺省", "Watch", "`sentry_debug` 等"],
+            ["`normal` / 缺省", "Watch", "`auto_aim_debug_mpc` 等"],
             ["`calibrate`", "标定页", "`./build/calibrate`"],
             ["`tfviz`", "TF Viz", "`tf_pub_test`（也可由 Hub spawn）"],
           ]}

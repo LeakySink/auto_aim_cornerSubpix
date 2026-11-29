@@ -56,7 +56,7 @@ export function AimPage() {
         <MiniTable
           headers={["二进制", "场景"]}
           rows={[
-            ["`sentry_debug` / `sentry`", "步兵哨兵调试 / 赛场"],
+            ["`sentry` / `sentry_multithread`", "哨兵 / 哨兵多线程"],
             ["`uav_debug` / `uav`", "无人机"],
             ["`mt_auto_aim_debug` / `mt_standard`", "多线程标准兵"],
             ["`auto_aim_debug_mpc` / `standard_mpc`", "MPC 相关调试"],
@@ -204,7 +204,7 @@ export function SshPage() {
         <FlowRow>
           <Node title="CLion" sub="本机 · gdb" accent="ui" />
           <FlowArrow label="SSH" animated />
-          <Node title="车进程" sub="sentry_debug 等" accent="car" pulse />
+          <Node title="车进程" sub="heavy_aim 等" accent="car" pulse />
           <FlowArrow label="RemoteLogger" animated />
           <Node title="Host Watch" sub="本机浏览器" accent="host" />
         </FlowRow>

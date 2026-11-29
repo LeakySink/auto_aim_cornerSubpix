@@ -88,6 +88,10 @@ data["nis"] / data["nis_fail"] / data["nees_fail"] / data["recent_nis_failures"]
         └→ RemoteLogger 上报，用于调参与离线分析
 ```
 
+> ⚠️ 上面三个入口文件（`mt_auto_aim_debug` / `sentry_debug` / `uav_debug`）在
+> 2026-11 已被删除，此处保留的是当时的行号证据。同样能力的现在用法：
+> 看 `auto_aim_debug_mpc` / `heavy_aim` 的 plot 输出（侧线程会写入 NIS 及阈值）。
+
 注意 `data["recent_nis_failures"]` 存的是**失败率**（`recent_rate`），而 `recent_nis_failures` 成员本身是 0/1 序列——两者同名不同义，读代码时容易混淆。
 
 ### 3.3 触发的必然性：滑窗把单帧误报率放大
