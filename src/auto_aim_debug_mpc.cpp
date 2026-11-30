@@ -143,7 +143,7 @@ int main(int argc, char * argv[])
         data["gimbal_pitch"] = gs.pitch;
         data["gimbal_pitch_vel"] = gs.pitch_vel;
       }
-      {
+      if (!no_gimbal) {
         std::lock_guard<std::mutex> lock(gimbal_q_mutex);
         data["gimbal_qw"] = gimbal_q.w();
         data["gimbal_qx"] = gimbal_q.x();
