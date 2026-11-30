@@ -1,5 +1,7 @@
 #include "tracker.hpp"
 
+
+
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
@@ -62,6 +64,7 @@ Tracker::Tracker(const std::string & config_path, Solver & solver)
   if (ekf["assoc_angle"] && ekf["assoc_angle"].IsDefined()) {
     ekf_params_.assoc_angle = ekf["assoc_angle"].as<bool>();
   }
+  
 
   auto load_robot_cfg = [&](const std::string & key) -> RobotConfig {
     auto node = ekf[key];
@@ -123,7 +126,7 @@ std::list<Target> Tracker::track(
 
   // 前哨站且首板假设尚未锁定 -> 3 假设并行；锁定后与普通目标同路径
   else if (target_.name == ArmorName::outpost && !outpost_locked_) {
-    found = update_target_outpost(armors, t);
+    found = update_target_outpost(armors, t, target_.last_id);
   }
 
   else {
@@ -334,7 +337,8 @@ bool Tracker::set_target(std::list<Armor> & armors, std::chrono::steady_clock::t
       outpost_cand_[k] =
         Target(armor, t, cfg->radius, cfg->armor_num, cfg->p0, ekf_params_, geo, k);
       outpost_err_[k] = 0.0;
-      outpost_reject_[k] = 0;
+      outpost_err_count_[k] = 0;
+      outpost_relock_[k] = 0;
       outpost_seen_[k].clear();
       outpost_seen_[k].insert(k);   // 该假设认为首帧看到的是 id=k
     }
@@ -377,11 +381,18 @@ GeoInit Tracker::cached_geo(ArmorName name) const
 Tracker::OutpostDiag Tracker::outpost_diag() const
 {
   OutpostDiag d;
-  d.err = outpost_err_;
+  for (int k = 0; k < 3; ++k) {
+    // 报均值，不报累加值：累加值随帧数增长，画在图上看不出任何信息
+    d.err[k] = (outpost_err_count_[k] > 0)
+                 ? outpost_err_[k] / outpost_err_count_[k]
+                 : std::numeric_limits<double>::infinity();
+    d.count[k] = outpost_err_count_[k];
+  }
   d.best = outpost_best_;
   d.locked = outpost_locked_;
   d.frames = outpost_frames_;
   for (int k = 0; k < 3; ++k) d.seen[k] = static_cast<int>(outpost_seen_[k].size());
+  for (int k = 0; k < 3; ++k) d.relock[k] = outpost_relock_[k];
   return d;
 }
 
@@ -406,7 +417,7 @@ void Tracker::update_geo_cache()
 void Tracker::sync_outpost_best() { target_ = outpost_cand_[outpost_best_]; }
 
 bool Tracker::update_target_outpost(
-  std::list<Armor> & armors, std::chrono::steady_clock::time_point t)
+  std::list<Armor> & armors, std::chrono::steady_clock::time_point t, int last_id)
 {
   // 1) 三个候选都先预测
   for (int k = 0; k < 3; ++k) outpost_cand_[k].predict(t);
@@ -422,85 +433,139 @@ bool Tracker::update_target_outpost(
     return false;
   }
 
-  // 3) 每个候选独立做空间门控 + 更新，并累积"匹配误差"
-  //
-  // 误差用 ckyf 的度量 `pos_err*10 + ang_err`。
-  // 关键是 ang_err —— 三个假设预测的板朝向差 120°，
-  // 只有"假设正确"的那个才能与观测对上。
-  int updated_any = 0;
-  for (int k = 0; k < 3; ++k) {
-    auto & cand = outpost_cand_[k];
-    const auto predicted = cand.armor_xyza_list();
-    if (predicted.empty()) {
-      ++outpost_reject_[k];
-      continue;
-    }
+  // ---- 匹配误差函数：方位 + 仰角（与 Target::update 的认板代价同通道）----
+  // 不用笛卡尔三维差：PnP 误差主要沿视线方向（距离 σ_d≈55 mm），会被距离噪声淹没。
+  auto match_err = [](const Armor & a, const Eigen::Vector4d & p) {
+    const Eigen::Vector3d ypd = tools::xyz2ypd(p.head<3>());
+    const double pos_err = (a.xyz_in_world - p.head<3>()).norm();
+    const double ang_err =
+      std::abs(tools::limit_rad(a.ypd_in_world[1] - ypd[1])) +
+      std::abs(tools::limit_rad(a.ypd_in_world[0] - ypd[0]));
+    return pos_err * 10.0 + ang_err;
+  };
 
-    const double pred_dist = predicted.front().head<2>().norm();
-    const double gate = 1.0 + 0.2 * pred_dist;   // 与单目标路径同一门限
-
-    int updated = 0;
-    for (auto & armor : armors) {
-      if (armor.name != cand.name || armor.type != cand.armor_type) continue;
-      if (!solver_.solve(armor)) continue;
-
-      double min_err = std::numeric_limits<double>::infinity();
-      double d_armor2pred = std::numeric_limits<double>::infinity();
-      int best_pred_id = 0;
-      for (int i = 0; i < static_cast<int>(predicted.size()); ++i) {
-        const double pos_err = (armor.xyz_in_world - predicted[i].head<3>()).norm();
-        const double ang_err = std::abs(tools::limit_rad(armor.ypr_in_world[0] - predicted[i][3]));
-        const double err = pos_err * 10.0 + ang_err;
-        if (err < min_err) {
-          min_err = err;
-          best_pred_id = i;
-        }
-        d_armor2pred = std::min(d_armor2pred, pos_err);
-      }
-
-      if (!(d_armor2pred < gate)) continue;
-
-      outpost_seen_[k].insert(best_pred_id);   // 锁定条件用
-      outpost_err_[k] += min_err;
-
-      cand.update(armor);
-      ++updated;
-    }
-
-    if (updated > 0) {
-      ++updated_any;
-    } else {
-      ++outpost_reject_[k];
-    }
+  // 本帧有效观测（solve 失败的直接丢掉，与单目标路径一致）
+  std::vector<Armor *> live;
+  live.reserve(armors.size());
+  for (auto & armor : armors) {
+    if (armor.name != outpost_cand_[0].name || armor.type != outpost_cand_[0].armor_type) continue;
+    if (!solver_.solve(armor)) continue;
+    live.push_back(&armor);
   }
-
-  if (updated_any == 0) {
+  if (live.empty()) {
     sync_outpost_best();
     return false;
   }
 
-  // 4) 选累积误差最小者
-  int best = 0;
-  for (int k = 1; k < 3; ++k) {
-    if (outpost_err_[k] < outpost_err_[best]) best = k;
+  // 本轮参与的假设：未锁定三路全跑；锁定后只跑最优 + "本帧被认成的那一支"。
+  // 后者不能省：他的 z 是按自己的档位解释推的，若本帧看到的是别块板，
+  // 用他的门控会把正确观测判成"远离预测"，正确候选就会被饿死。
+  int trial[3] = {0, 0, 0};
+  int n_trial = 0;
+  if (!outpost_locked_) {
+    for (int k = 0; k < 3; ++k) trial[n_trial++] = k;
+  } else {
+    trial[n_trial++] = outpost_best_;
+    if (last_id >= 0 && last_id < 3 && last_id != outpost_best_) trial[n_trial++] = last_id;
   }
-  outpost_best_ = best;
 
-  // 5) 锁定判据：必须是「区分度足够 + 已见全板」。
-  //
-  // 为什么不能按帧数兜底（原实现的 bug）：
-  //   模型的编号平移 `(x[4], x[6]) -> (x[4]-k·h, x[6]+k·120°)` 是**精确等价解**，
-  //   物理预测完全相同 -> 两个假设的累积误差**一模一样**。
-  //   只有第 3 块板转到有信息量的位置，平移解才会与真解分离。
-  //
-  //   实测（w=0.8π 噪声 5mm，首帧实为 id1）：
-  //     60 帧（见 2 板）：比值 1.00 -> 无法区分
-  //     90 帧（见 2 板）：比值 1.00 -> 无法区分  ← 原 90 帧兜底正好锁错
-  //    120 帧（第 3 板刚露头）：比值 1.00 -> 仍不够
-  //    150 帧：比值 0.33 -> 可以区分
-  //    168 帧：比值 0.29 -> 稳定
-  //
-  // 所以锁定改用「最优误差 < 次优的一半」自适应判据，而不是数帧。
+  std::array<bool, 3> fed{false, false, false};
+  for (int ti = 0; ti < n_trial; ++ti) {
+    const int k = trial[ti];
+    auto & cand = outpost_cand_[k];
+    const auto predicted = cand.armor_xyza_list();   // 必须在 update 之前取
+    if (predicted.empty()) continue;
+
+    const double gate = 1.0 + 0.2 * predicted.front().head<2>().norm();
+    int n = 0;
+    double last_err = std::numeric_limits<double>::infinity();
+    for (auto * armor : live) {
+      double d_min = std::numeric_limits<double>::infinity();
+      for (const auto & p : predicted) {
+        d_min = std::min(d_min, (armor->xyz_in_world - p.head<3>()).norm());
+      }
+      if (!(d_min < gate)) continue;
+
+      // 误差用**更新前**的状态预测算：三路面对同一帧、同一份 predicted，才可比。
+      int best_pred_id = 0;
+      double min_err = std::numeric_limits<double>::infinity();
+      for (int i = 0; i < static_cast<int>(predicted.size()); ++i) {
+        const double e = match_err(*armor, predicted[i]);
+        if (e < min_err) {
+          min_err = e;
+          best_pred_id = i;
+        }
+      }
+
+      outpost_seen_[k].insert(best_pred_id);
+      cand.update(*armor);
+      ++n;
+      last_err = min_err;
+    }
+
+    if (n == 0) continue;
+    // 均值口径：累加器记总和 + 次数，比较时相除（累加值会偏向更新次数少的那个）
+    outpost_err_[k] += last_err;
+    outpost_err_count_[k] += n;
+    fed[k] = true;
+  }
+
+  if (!fed[0] && !fed[1] && !fed[2]) {
+    sync_outpost_best();
+    return false;
+  }
+
+  auto mean_err = [&](int k) {
+    return (outpost_err_count_[k] > 0)
+             ? outpost_err_[k] / static_cast<double>(outpost_err_count_[k])
+             : std::numeric_limits<double>::infinity();
+  };
+
+  // ---- 选优 ----
+  if (!outpost_locked_) {
+    int best = outpost_best_;
+    for (int k = 0; k < 3; ++k) {
+      if (!fed[k]) continue;   // 本轮没更新 -> 没有新证据
+      if (mean_err(k) < mean_err(best)) best = k;
+    }
+    if (best != outpost_best_) {
+      tools::RemoteLogger::instance().log(
+        "DEBUG", "[Tracker] 前哨站首板假设切换 {} -> {}（均值 {:.3f}/{:.3f}/{:.3f}）",
+        outpost_best_, best, mean_err(0), mean_err(1), mean_err(2));
+      outpost_best_ = best;
+    }
+  } else {
+    // 锁定后：最优假设发散 / 本轮没更新 / 被对手明显超越 -> 重开三路对比。
+    // 原实现锁定即永久生效，超时降级一旦锁错就再也没有纠正机会，
+    // 表现为 h 收敛到负值、三块板高度全错，而位置误差很小、日志看不出来。
+    const int b = outpost_best_;
+    const double m_b = mean_err(b);
+    int reason = -1;
+    if (outpost_cand_[b].diverged()) {
+      reason = 0;
+    } else if (!fed[b]) {
+      reason = 1;
+    } else {
+      for (int k = 0; k < 3; ++k) {
+        if (k == b || !fed[k]) continue;
+        if (mean_err(k) * outpost_relock_ratio_ < m_b) {
+          reason = 2;
+          break;
+        }
+      }
+    }
+    if (reason >= 0) {
+      ++outpost_relock_[reason];
+      outpost_locked_ = false;
+      tools::RemoteLogger::instance().log(
+        "WARN",
+        "[Tracker] 前哨站首板假设重开对比：原因={} 当前 k={}（均值 {:.3f}/{:.3f}/{:.3f}）",
+        reason == 0 ? "发散" : (reason == 1 ? "无更新" : "误差被超越"), b, mean_err(0), mean_err(1),
+        mean_err(2));
+    }
+  }
+
+  // ---- 锁定判据：区分度足够 + 已见全板（两侧都用均值）----
   ++outpost_frames_;
   if (!outpost_locked_) {
     const std::size_t plate_num = outpost_cand_[0].armor_xyza_list().size();
@@ -508,28 +573,23 @@ bool Tracker::update_target_outpost(
 
     double err_second = std::numeric_limits<double>::infinity();
     for (int k = 0; k < 3; ++k) {
-      if (k != outpost_best_) err_second = std::min(err_second, outpost_err_[k]);
+      if (k != outpost_best_) err_second = std::min(err_second, mean_err(k));
     }
-    const bool discriminative =
-      outpost_err_[outpost_best_] < outpost_discriminate_ratio_ * err_second;
+    const bool discriminative = mean_err(outpost_best_) < outpost_discriminate_ratio_ * err_second;
 
     if (seen_all && discriminative) {
       outpost_locked_ = true;
       tools::RemoteLogger::instance().log(
-        "INFO", "[Tracker] 前哨站首板假设已锁定：k={}（误差 {:.3f}/{:.3f}/{:.3f}，比值 {:.2f}，"
-                "{} 帧）",
-        best, outpost_err_[0], outpost_err_[1], outpost_err_[2],
-        outpost_err_[best] / std::max(1e-9, err_second), outpost_frames_);
+        "INFO",
+        "[Tracker] 前哨站首板假设已锁定：k={}（均值 {:.3f}/{:.3f}/{:.3f}，比值 {:.2f}，{} 帧）",
+        outpost_best_, mean_err(0), mean_err(1), mean_err(2),
+        mean_err(outpost_best_) / std::max(1e-9, err_second), outpost_frames_);
     } else if (outpost_frames_ >= outpost_give_up_frames_) {
-      // 超时兜底：目标长时间不转时永远等不到区分度，此时按当前最优锁定。
-      // 不转的情况下只有一块板可见，选错编号不影响那块板的预测（它总被拟合），
-      // 所以这里降级是安全的，但要留一条 WARN 便于现场判断。
       outpost_locked_ = true;
       tools::RemoteLogger::instance().log(
         "WARN",
-        "[Tracker] 前哨站首板假设超时锁定：k={}（比值 {:.2f}，{} 帧，seen_all={}）——"
-        "目标可能长期不转，编号可能不对，但只影响不可见板",
-        best, outpost_err_[best] / std::max(1e-9, err_second), outpost_frames_,
+        "[Tracker] 前哨站首板假设超时锁定：k={}（比值 {:.2f}，{} 帧，seen_all={}）",
+        outpost_best_, mean_err(outpost_best_) / std::max(1e-9, err_second), outpost_frames_,
         seen_all ? "yes" : "no");
     }
   }
@@ -537,6 +597,7 @@ bool Tracker::update_target_outpost(
   sync_outpost_best();
   return true;
 }
+
 
 bool Tracker::update_target(std::list<Armor> & armors, std::chrono::steady_clock::time_point t)
 {

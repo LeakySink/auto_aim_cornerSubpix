@@ -12,6 +12,7 @@
 #include "armor.hpp"
 #include "solver.hpp"
 #include "target.hpp"
+
 #include "tasks/omniperception/perceptron.hpp"
 #include "tools/thread_safe_queue.hpp"
 
@@ -25,9 +26,11 @@ public:
   std::string state() const;
 
   /// 前哨站 3 假设的诊断量（供日志/调试）。
-  /// err 是各假设累积的匹配误差（pos*10+ang），locked 表示是否已锁定。
+  /// err 是各假设的**均值**匹配误差（pos*10+ang），不是累加值。
   struct OutpostDiag {
-    std::array<double, 3> err{{0.0, 0.0, 0.0}};
+    std::array<double, 3> err{{0.0, 0.0, 0.0}};   ///< 各假设的均值匹配误差
+    std::array<int, 3> count{{0, 0, 0}};      ///< 各假设的更新次数（err 是它的商）
+    std::array<int, 3> relock{{0, 0, 0}};  ///< 锁定后重开对比的原因计数
     std::array<int, 3> seen{{0, 0, 0}};
     int best = 0;
     bool locked = false;
@@ -92,7 +95,13 @@ private:
   // 观察到 3 个不同板号（或跑够 outpost_lock_frames 帧）后锁定单跑。
   std::array<Target, 3> outpost_cand_;
   std::array<double, 3> outpost_err_ = {0.0, 0.0, 0.0};
-  std::array<int, 3> outpost_reject_ = {0, 0, 0};
+  std::array<int, 3> outpost_err_count_ = {0, 0, 0};
+
+  /// 锁定后触发重开对比的原因计数：[0] 发散 [1] 本轮没更新 [2] 均值误差被对手超越。
+  std::array<int, 3> outpost_relock_ = {0, 0, 0};
+
+  /// 锁定后重开的回滞：最强对手的均值误差 < 最优的 1/本值 才允许重开。
+  double outpost_relock_ratio_ = 2.0;
   std::array<std::set<int>, 3> outpost_seen_;
   int outpost_best_ = 0;
   int outpost_frames_ = 0;
@@ -109,7 +118,8 @@ private:
   double outpost_discriminate_ratio_ = 0.5;
 
   /// 前哨站的 3 假设更新；成功返回 true。
-  bool update_target_outpost(std::list<Armor> & armors, std::chrono::steady_clock::time_point t);
+  bool update_target_outpost(
+    std::list<Armor> & armors, std::chrono::steady_clock::time_point t, int last_id);
 
   /// 用当前最优候选覆盖 target_（对外只暴露一个 Target）。
   void sync_outpost_best();
