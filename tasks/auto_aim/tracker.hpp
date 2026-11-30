@@ -12,7 +12,7 @@
 #include "armor.hpp"
 #include "solver.hpp"
 #include "target.hpp"
-
+#include "outpost_jump.hpp"
 #include "tasks/omniperception/perceptron.hpp"
 #include "tools/thread_safe_queue.hpp"
 
@@ -117,6 +117,18 @@ private:
   /// 未到位时是 1.00（编号平移等价解，误差完全相同）。取 0.5 留余量。
   double outpost_discriminate_ratio_ = 0.5;
 
+
+  /// 前哨站跳变模式（EkfParams::outpost_jump.enabled 时走这条）。
+
+  /// 前哨站跳变模型的独立实例（不改 Target 的 14 维状态）。
+  /// 只在 EkfParams::outpost_jump.enabled 且目标为前哨站时使用。
+  bool jump_enabled_ = false;   ///< ekf.outpost_jump.enabled
+  OutpostJump jump_;           ///< 跳变模型的独立实例
+  JumpParams jump_params_;
+
+  /// 单 Target + 5 档跳变表，没有候选与锁定；成功返回 true。
+  bool update_target_jump(
+    std::list<Armor> & armors, std::chrono::steady_clock::time_point t);
   /// 前哨站的 3 假设更新；成功返回 true。
   bool update_target_outpost(
     std::list<Armor> & armors, std::chrono::steady_clock::time_point t, int last_id);

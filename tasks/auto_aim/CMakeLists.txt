@@ -14,6 +14,7 @@ add_library(auto_aim OBJECT
     aimer.cpp
     center_aimer.cpp
     target.cpp
+    outpost_jump.cpp
     tracker.cpp
     voter.cpp
     shooter.cpp

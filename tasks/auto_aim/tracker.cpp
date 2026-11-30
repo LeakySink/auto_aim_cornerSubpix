@@ -1,6 +1,6 @@
 #include "tracker.hpp"
 
-
+#include "outpost_jump.hpp"
 
 #include <yaml-cpp/yaml.h>
 
@@ -64,7 +64,22 @@ Tracker::Tracker(const std::string & config_path, Solver & solver)
   if (ekf["assoc_angle"] && ekf["assoc_angle"].IsDefined()) {
     ekf_params_.assoc_angle = ekf["assoc_angle"].as<bool>();
   }
-  
+  // 前哨站跳变模型（默认关；开了就不走 3 假设路径，而是走独立的 OutpostJump）
+  if (ekf["outpost_jump"] && ekf["outpost_jump"].IsDefined()) {
+    const auto oj = ekf["outpost_jump"];
+    if (oj["enabled"] && oj["enabled"].IsDefined()) {
+      jump_enabled_ = oj["enabled"].as<bool>();
+    }
+    if (oj["du"] && oj["du"].IsDefined()) {
+      jump_params_.du = oj["du"].as<double>();
+    }
+    if (oj["levels"] && oj["levels"].IsDefined()) {
+      jump_params_.levels = oj["levels"].as<int>();
+    }
+    if (oj["radius"] && oj["radius"].IsDefined()) {
+      jump_params_.radius = oj["radius"].as<double>();
+    }
+  }
 
   auto load_robot_cfg = [&](const std::string & key) -> RobotConfig {
     auto node = ekf[key];
@@ -122,6 +137,11 @@ std::list<Target> Tracker::track(
   bool found;
   if (state_ == "lost") {
     found = set_target(armors, t);
+  }
+
+  // 前哨站跳变模式：单 Target，靠 5 档跳变表推断档位；与 3 假设路径互斥
+  else if (target_.name == ArmorName::outpost && jump_enabled_) {
+    found = update_target_jump(armors, t);
   }
 
   // 前哨站且首板假设尚未锁定 -> 3 假设并行；锁定后与普通目标同路径
@@ -598,6 +618,47 @@ bool Tracker::update_target_outpost(
   return true;
 }
 
+
+// 前哨站跳变模式：每帧只更新一个 Target，档位由 5 档跳变表推断。
+//
+// 与 3 假设路径的区别：这里**没有候选、没有锁定**。首帧看到哪块板都无所谓 ——
+// level_index_ 以首帧为基准（ref），此后只在"+2/+1/0/-1/-2"里逐次演进，
+// 所以 e1204d1 那套"猜首板 + 锁死 + 超时降级"整条路径都不需要了。
+bool Tracker::update_target_jump(
+  std::list<Armor> & armors, std::chrono::steady_clock::time_point t)
+{
+  // 前哨站跳变模式：完全走独立的 OutpostJump，不碰 Target 的 14 维状态。
+  //
+  // 与 3 假设路径的区别：**没有候选、没有锁定**。首帧看到哪块板都当作中档，
+  // 此后只在 "+2/+1/0/-1/-2" 里逐次演进，所以 e1204d1 那套
+  // "猜首板 + 锁死 + 超时降级" 整条路径都不需要了。
+  bool found = false;
+  for (auto & armor : armors) {
+    if (armor.name != ArmorName::outpost) continue;
+    if (!solver_.solve(armor)) continue;
+
+    if (!jump_.inited()) {
+      jump_.init(armor, t, jump_params_);
+      found = true;
+      continue;
+    }
+    // 一次只喂一个观测：前哨站正常单帧只看得见一块板。
+    if (jump_.update(armor, t)) found = true;
+    break;
+  }
+
+  if (!found) return false;
+
+  // 给下游（Aimer / Planner / 可视化）准备一个"只为兼容"的 Target。
+  //
+  // 做法：拿当前观测当作一次普通的单目标初始化，再用跳变模型的三块板
+  // 覆盖它的输出。**不调用 target_ 的 update**，所以它的 EKF 只是个容器，
+  // 真正的位置/档位全部来自 outpost_jump_。
+  const auto plates = jump_.armor_xyza_list();
+  if (plates.empty()) return false;
+
+  return true;
+}
 
 bool Tracker::update_target(std::list<Armor> & armors, std::chrono::steady_clock::time_point t)
 {

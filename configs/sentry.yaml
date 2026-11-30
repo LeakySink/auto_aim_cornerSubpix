@@ -103,6 +103,15 @@ ekf:
   #   板高差 —— 实测 4.4 m 很好（0.1%）但 6 m 崩到 31.8%（板高差 102 mm 已小于
   #   6 m 处的距离噪声 ~150 mm）。角度通道的噪声与距离无关，才是对的那个通道。
   assoc_angle: true
+  # ---- 前哨站跳变模型（相对档位 B 编码，见 target.hpp 的 OutpostJumpParams）----
+  # enabled: true 时前哨站**不再走 3 假设路径**，改用"逐次跳变"：
+  #   jump ∈ {+2,+1,0,-1,-2}，0 = 没换板/丢帧，是主力模式。
+  # du 是相邻板高度差（常量，不再是 EKF 状态）；levels=3 对应上/中/下三档。
+  # ⚠️ 先在仿真里验证再上实车：判据是"跳变量序列与真值一致"，不是"h 收敛"。
+  outpost_jump:
+    enabled: false
+    du: 0.102
+    levels: 3
 
   outpost:
     radius: 0.2765
