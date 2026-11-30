@@ -24,6 +24,17 @@ public:
 
   std::string state() const;
 
+  /// 前哨站 3 假设的诊断量（供日志/调试）。
+  /// err 是各假设累积的匹配误差（pos*10+ang），locked 表示是否已锁定。
+  struct OutpostDiag {
+    std::array<double, 3> err{{0.0, 0.0, 0.0}};
+    std::array<int, 3> seen{{0, 0, 0}};
+    int best = 0;
+    bool locked = false;
+    int frames = 0;
+  };
+  OutpostDiag outpost_diag() const;
+
   std::list<Target> track(
     std::list<Armor> & armors, std::chrono::steady_clock::time_point t,
     bool use_enemy_color = true);

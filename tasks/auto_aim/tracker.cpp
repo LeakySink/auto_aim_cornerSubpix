@@ -374,6 +374,17 @@ GeoInit Tracker::cached_geo(ArmorName name) const
   return g;
 }
 
+Tracker::OutpostDiag Tracker::outpost_diag() const
+{
+  OutpostDiag d;
+  d.err = outpost_err_;
+  d.best = outpost_best_;
+  d.locked = outpost_locked_;
+  d.frames = outpost_frames_;
+  for (int k = 0; k < 3; ++k) d.seen[k] = static_cast<int>(outpost_seen_[k].size());
+  return d;
+}
+
 void Tracker::update_geo_cache()
 {
   const int key = static_cast<int>(target_.name);

@@ -176,8 +176,24 @@ int main(int argc, char * argv[])
         data["target_z"] = target->ekf_x()[auto_aim::idx::Z];   //z
         data["target_vz"] = target->ekf_x()[auto_aim::idx::VZ];  //vz
         data["target_yaw"] = target->ekf_x()[auto_aim::idx::A];
-        data["armor_id"] = target->last_id;      // last_id 是 public
-        // 卡方检验数据（含 nis/nees 与两个阈值），Watch 页可与参考线对照
+        data["armor_id"] = target->last_id;
+        data["r"] = target->ekf_x()[auto_aim::idx::R];
+        data["h"] = target->ekf_x()[auto_aim::idx::H];
+        const auto plates = target->armor_xyza_list();
+        data["armor_num"] = static_cast<int>(plates.size());
+        if (plates.size() == 3) {
+          const auto od = tracker.outpost_diag();
+          data["outpost_err0"] = od.err[0];
+          data["outpost_err1"] = od.err[1];
+          data["outpost_err2"] = od.err[2];
+          data["outpost_best"] = od.best;
+          data["outpost_locked"] = od.locked ? 1 : 0;
+          data["outpost_frames"] = od.frames;
+          data["outpost_seen0"] = od.seen[0];
+          data["outpost_seen1"] = od.seen[1];
+          data["outpost_seen2"] = od.seen[2];
+        }
+        // 卡方检验数据（含 nis 与阈值），Watch 页可与参考线对照
         for (const auto & kv : e.data) data[kv.first] = kv.second;
       }
       {
